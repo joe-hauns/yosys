@@ -933,7 +933,22 @@ struct SimInstance
 					if (a == State::S1) {
 						tail.clear();
 					} else {
-						log_assert(a == State::S0); // TODO think about this
+
+						auto cycle_start = shared->step;
+						auto cycle_end = shared->step;
+						for (auto& state_nets_start : tail) {
+							cycle_start--;
+							if (state_nets == state_nets_start) {
+								log_cell_w_hierarchy("Failed liveness", cell);
+								log_warning("Liveness property %s.%s (%s) failed: Loop from cycle %d to cycle %d is a counter-example.\n",
+									hiername(),
+									log_id(cell),
+									cell->log_label(),
+									cycle_start,
+									cycle_end);
+							}
+						}
+
 						tail.push_back(state_nets);
 					}
 				}
@@ -2053,27 +2068,6 @@ struct SimWorker : SimShared
 				update(false);
 				register_output_step(cycle_width*cycle + cycle_width/2);
 			}
-		}
-
-		/* checking for liveness property violations */
-		for (auto [sim_cell, tail] : liveness_tails) {
-
-			if (tail.size() >= 2) {
-				auto& last = tail[tail.size() - 1];
-				for (unsigned i = 0; i < tail.size() - 1; i++) {
-					if (last == tail[i]) {
-						auto cycle_last = step;
-						auto cycle_i = cycle_last - tail.size() + 1 + i;
-						log_warning("Liveness property %s.%s (%s) failed. Loop from cycle %d to cycle %d is a counter-example.\n",
-							sim_cell.first->hiername(),
-							log_id(sim_cell.second),
-							sim_cell.second->log_label(),
-							cycle_i,
-							cycle_last);
-					}
-				}
-			}
-
 		}
 
 		register_output_step(cycle_width * (GetSize(yw.steps) + append));
