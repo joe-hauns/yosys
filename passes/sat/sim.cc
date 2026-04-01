@@ -935,10 +935,10 @@ struct SimInstance
 						tail.clear();
 					} else {
 
-						auto cycle_start = shared->step;
+						auto cycle_start = shared->step - tail.size() - 1;
 						auto cycle_end = shared->step;
 						for (auto& state_nets_start : tail) {
-							cycle_start--;
+							cycle_start++;
 							if (state_nets == state_nets_start) {
 								log_cell_w_hierarchy("Failed liveness", cell);
 								log_warning("Liveness property %s failed: Loop from cycle %d to cycle %d is a counter-example.\n",
