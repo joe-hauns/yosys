@@ -915,6 +915,7 @@ struct SimInstance
 		{
 			for (auto cell : formal_database)
 			{
+				auto cell_str = [&](){ return stringf("%s.%s (%s)", hiername(), log_id(cell), cell->log_label()); };
 				State a = get_state(cell->getPort(ID::A))[0];
 				State en = get_state(cell->getPort(ID::EN))[0];
 
@@ -923,10 +924,10 @@ struct SimInstance
 				}
 
 				if (cell->type == ID($cover) && en == State::S1 && a == State::S1)
-					log("Cover %s.%s (%s) reached.\n", hiername(), log_id(cell), cell->log_label());
+					log("Cover %s reached.\n", cell_str());
 
 				if (cell->type == ID($assume) && en == State::S1 && a != State::S1)
-					log("Assumption %s.%s (%s) failed.\n", hiername(), log_id(cell), cell->log_label());
+					log("Assumption %s failed.\n", cell_str());
 
 				if (cell->type == ID($live) && en == State::S1) {
 					auto& tail = shared->liveness_tails[std::make_pair(this, cell)];
@@ -940,10 +941,8 @@ struct SimInstance
 							cycle_start--;
 							if (state_nets == state_nets_start) {
 								log_cell_w_hierarchy("Failed liveness", cell);
-								log_warning("Liveness property %s.%s (%s) failed: Loop from cycle %d to cycle %d is a counter-example.\n",
-									hiername(),
-									log_id(cell),
-									cell->log_label(),
+								log_warning("Liveness property %s failed: Loop from cycle %d to cycle %d is a counter-example.\n",
+									cell_str(),
 									cycle_start,
 									cycle_end);
 							}
@@ -956,9 +955,9 @@ struct SimInstance
 				if (cell->type == ID($assert) && en == State::S1 && a != State::S1) {
 					log_cell_w_hierarchy("Failed assertion", cell);
 					if (shared->serious_asserts)
-						log_error("Assertion %s.%s (%s) failed.\n", hiername(), log_id(cell), cell->log_label());
+						log_error("Assertion %s failed.\n", cell_str());
 					else
-						log_warning("Assertion %s.%s (%s) failed.\n", hiername(), log_id(cell), cell->log_label());
+						log_warning("Assertion %s failed.\n", cell_str());
 				}
 			}
 		}
