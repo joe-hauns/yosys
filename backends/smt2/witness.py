@@ -258,14 +258,13 @@ def aiw2yw(input, mapfile, output, skip_x, present_only):
 
             try:
                 bit = aiger_map.sigmap.id_to_bit[i]
+                values[bit] = v
+                if present_only:
+                    seen.add(i)
             except IndexError:
                 bit = None
-            if bit is None:
                 missing.add(i)
-            elif present_only:
-                seen.add(i)
 
-            values[bit] = v
 
         if present_only:
             buffered_steps.append(values)
