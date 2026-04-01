@@ -100,6 +100,8 @@ struct DisplayOutput {
 	{ }
 };
 
+using SimInstanceState = dict<SigBit, State>;
+
 struct SimShared
 {
 	bool debug = false;
@@ -122,6 +124,7 @@ struct SimShared
 	int next_output_id = 0;
 	int step = 0;
 	std::vector<TriggeredAssertion> triggered_assertions;
+	dict<std::pair<SimInstance*, Cell*>, std::vector<SimInstanceState>> liveness_tails;
 	std::vector<DisplayOutput> display_output;
 	bool serious_asserts = false;
 	bool fst_noinit = false;
@@ -134,11 +137,10 @@ void zinit(Const &v)
 		if (bit != State::S1)
 			bit = State::S0;
 }
-
 struct SimInstance
 {
 	SimShared *shared;
-	
+
 	std::string scope;
 	Module *module;
 	Cell *instance;
@@ -147,7 +149,7 @@ struct SimInstance
 	dict<Cell*, SimInstance*> children;
 
 	SigMap sigmap;
-	dict<SigBit, State> state_nets;
+	SimInstanceState state_nets;
 	dict<SigBit, pool<Cell*>> upd_cells;
 	dict<SigBit, pool<Wire*>> upd_outports;
 
@@ -166,7 +168,7 @@ struct SimInstance
 		State past_clk;
 		State past_ce;
 		State past_srst;
-		
+
 		FfData data;
 	};
 
@@ -340,7 +342,7 @@ struct SimInstance
 					fst_memories[name] = shared->fst->getMemoryHandles(scope + "." + RTLIL::unescape_id(name));
 			}
 
-			if (cell->type.in(ID($assert), ID($cover), ID($assume)))
+			if (cell->type.in(ID($assert), ID($cover), ID($assume), ID($live)))
 				formal_database.insert(cell);
 
 			if (cell->type == ID($initstate))
@@ -913,10 +915,6 @@ struct SimInstance
 		{
 			for (auto cell : formal_database)
 			{
-				string label = log_id(cell);
-				if (cell->attributes.count(ID::src))
-					label = cell->attributes.at(ID::src).decode_string();
-
 				State a = get_state(cell->getPort(ID::A))[0];
 				State en = get_state(cell->getPort(ID::EN))[0];
 
@@ -925,17 +923,27 @@ struct SimInstance
 				}
 
 				if (cell->type == ID($cover) && en == State::S1 && a == State::S1)
-					log("Cover %s.%s (%s) reached.\n", hiername(), log_id(cell), label);
+					log("Cover %s.%s (%s) reached.\n", hiername(), log_id(cell), cell->log_label());
 
 				if (cell->type == ID($assume) && en == State::S1 && a != State::S1)
-					log("Assumption %s.%s (%s) failed.\n", hiername(), log_id(cell), label);
+					log("Assumption %s.%s (%s) failed.\n", hiername(), log_id(cell), cell->log_label());
+
+				if (cell->type == ID($live) && en == State::S1) {
+					auto& tail = shared->liveness_tails[std::make_pair(this, cell)];
+					if (a == State::S1) {
+						tail.clear();
+					} else {
+						log_assert(a == State::S0); // TODO think about this
+						tail.push_back(state_nets);
+					}
+				}
 
 				if (cell->type == ID($assert) && en == State::S1 && a != State::S1) {
 					log_cell_w_hierarchy("Failed assertion", cell);
 					if (shared->serious_asserts)
-						log_error("Assertion %s.%s (%s) failed.\n", hiername(), log_id(cell), label);
+						log_error("Assertion %s.%s (%s) failed.\n", hiername(), log_id(cell), cell->log_label());
 					else
-						log_warning("Assertion %s.%s (%s) failed.\n", hiername(), log_id(cell), label);
+						log_warning("Assertion %s.%s (%s) failed.\n", hiername(), log_id(cell), cell->log_label());
 				}
 			}
 		}
@@ -1033,7 +1041,7 @@ struct SimInstance
 				}
 			}
 		}
-		
+
 		for (auto signal : signal_database)
 		{
 			if (shared->hdlname && signal.first->name.isPublic() && signal.first->has_attribute(ID::hdlname)) {
@@ -1165,7 +1173,7 @@ struct SimInstance
 		{
 			if (cell->is_mem_cell()) {
 				std::string memid = cell->parameters.at(ID::MEMID).decode_string();
-				for (auto &data : fst_memories[memid]) 
+				for (auto &data : fst_memories[memid])
 				{
 					std::string v = shared->fst->valueOf(data.second);
 					set_memory_state(memid, Const(data.first), Const::from_string(v));
@@ -1334,7 +1342,7 @@ struct SimWorker : SimShared
 		}
 		for(auto& writer : outputfiles)
 			writer->write(use_signal);
-		
+
 		if (writeback) {
 			pool<Module*> wbmods;
 			top->writeback(wbmods);
@@ -1455,6 +1463,7 @@ struct SimWorker : SimShared
 			update(true);
 			register_output_step(cycle_width*cycle + cycle_width);
 		}
+    log("finished simulating. checking liveness properties");
 
 		register_output_step(cycle_width*numcycles + 2);
 
@@ -1518,7 +1527,7 @@ struct SimWorker : SimShared
 			if (start_time < fst->getStartTime())
 				log_warning("Start time is before simulation file start time\n");
 			startCount = fst->getStartTime();
-		} else if (start_time==-1) 
+		} else if (start_time==-1)
 			startCount = fst->getEndTime();
 		else {
 			startCount = start_time / fst->getTimescale();
@@ -1531,7 +1540,7 @@ struct SimWorker : SimShared
 			if (stop_time < fst->getStartTime())
 				log_warning("Stop time is before simulation file start time\n");
 			stopCount = fst->getStartTime();
-		} else if (stop_time==-1) 
+		} else if (stop_time==-1)
 			stopCount = fst->getEndTime();
 		else {
 			stopCount = stop_time / fst->getTimescale();
@@ -1547,7 +1556,7 @@ struct SimWorker : SimShared
 		bool initial = true;
 		int cycle = 0;
 		log("Co-simulation from %lu%s to %lu%s", (unsigned long)startCount, fst->getTimescaleString(), (unsigned long)stopCount, fst->getTimescaleString());
-		if (cycles_set) 
+		if (cycles_set)
 			log(" for %d clock cycle(s)",numcycles);
 		log("\n");
 		bool all_samples = fst_clock.empty();
@@ -1765,9 +1774,9 @@ struct SimWorker : SimShared
 			std::getline(f, line);
 			if (line.size()==0) continue;
 
-			if (line[0]=='#' || line[0]=='@' || line[0]=='.') { 
+			if (line[0]=='#' || line[0]=='@' || line[0]=='.') {
 				if (line[0]!='.')
-					curr_cycle = atoi(line.c_str()+1); 
+					curr_cycle = atoi(line.c_str()+1);
 				else
 					curr_cycle = -1; // force detect change
 
@@ -1833,7 +1842,7 @@ struct SimWorker : SimShared
 							log_error("Cell %s not present in module %s\n",log_id(escaped_s),log_id(topmod));
 						if (!c->is_mem_cell())
 							log_error("Cell %s is not memory cell in module %s\n",log_id(escaped_s),log_id(topmod));
-						
+
 						Const addr = Const::from_string(parts[1].substr(1,parts[1].size()-2));
 						Const data = Const::from_string(parts[2]);
 						top->set_memory_state(c->parameters.at(ID::MEMID).decode_string(), addr, data);
@@ -2046,6 +2055,27 @@ struct SimWorker : SimShared
 			}
 		}
 
+		/* checking for liveness property violations */
+		for (auto [sim_cell, tail] : liveness_tails) {
+
+			if (tail.size() >= 2) {
+				auto& last = tail[tail.size() - 1];
+				for (unsigned i = 0; i < tail.size() - 1; i++) {
+					if (last == tail[i]) {
+						auto cycle_last = step;
+						auto cycle_i = cycle_last - tail.size() + 1 + i;
+						log_warning("Liveness property %s.%s (%s) failed. Loop from cycle %d to cycle %d is a counter-example.\n",
+							sim_cell.first->hiername(),
+							log_id(sim_cell.second),
+							sim_cell.second->log_label(),
+							cycle_i,
+							cycle_last);
+					}
+				}
+			}
+
+		}
+
 		register_output_step(cycle_width * (GetSize(yw.steps) + append));
 		write_output_files();
 	}
@@ -2178,7 +2208,7 @@ struct SimWorker : SimShared
 			if (start_time < fst->getStartTime())
 				log_warning("Start time is before simulation file start time\n");
 			startCount = fst->getStartTime();
-		} else if (start_time==-1) 
+		} else if (start_time==-1)
 			startCount = fst->getEndTime();
 		else {
 			startCount = start_time / fst->getTimescale();
@@ -2191,7 +2221,7 @@ struct SimWorker : SimShared
 			if (stop_time < fst->getStartTime())
 				log_warning("Stop time is before simulation file start time\n");
 			stopCount = fst->getStartTime();
-		} else if (stop_time==-1) 
+		} else if (stop_time==-1)
 			stopCount = fst->getEndTime();
 		else {
 			stopCount = stop_time / fst->getTimescale();
@@ -2206,7 +2236,7 @@ struct SimWorker : SimShared
 
 		int cycle = 0;
 		log("Generate testbench data from %lu%s to %lu%s", (unsigned long)startCount, fst->getTimescaleString(), (unsigned long)stopCount, fst->getTimescaleString());
-		if (cycles_set) 
+		if (cycles_set)
 			log(" for %d clock cycle(s)",numcycles);
 		log("\n");
 
@@ -2277,22 +2307,22 @@ struct SimWorker : SimShared
 		f << initstate.str();
 		f << stringf("\t\t$readmemb(\"%s.txt\", data);\n",tb_filename);
 
-		f << stringf("\t\t#(data[0][%d:%d]);\n", data_len-32, data_len-1);	
-		f << stringf("\t\t{%s } = data[0][%d:%d];\n", signal_list(clocks), 0, clk_len-1);		
+		f << stringf("\t\t#(data[0][%d:%d]);\n", data_len-32, data_len-1);
+		f << stringf("\t\t{%s } = data[0][%d:%d];\n", signal_list(clocks), 0, clk_len-1);
 		f << stringf("\t\t{%s } <= data[0][%d:%d];\n", signal_list(inputs), clk_len, clk_len+inputs_len-1);
 
 		f << stringf("\t\tfor (i = 1; i < %d; i++) begin\n",cycle);
 
-		f << stringf("\t\t\t#(data[i][%d:%d]);\n", data_len-32, data_len-1);	
-		f << stringf("\t\t\t{%s } = data[i][%d:%d];\n", signal_list(clocks), 0, clk_len-1);		
+		f << stringf("\t\t\t#(data[i][%d:%d]);\n", data_len-32, data_len-1);
+		f << stringf("\t\t\t{%s } = data[i][%d:%d];\n", signal_list(clocks), 0, clk_len-1);
 		f << stringf("\t\t\t{%s } <= data[i][%d:%d];\n", signal_list(inputs), clk_len, clk_len+inputs_len-1);
-		
+
 		f << stringf("\t\t\tif ({%s } != data[i-1][%d:%d]) begin\n", signal_list(outputs), clk_len+inputs_len, clk_len+inputs_len+outputs_len-1);
 		f << "\t\t\t\t$error(\"Signal difference detected\\n\");\n";
 		f << "\t\t\tend\n";
-		
+
 		f << "\t\tend\n";
-		
+
 		f << "\t\t$finish;\n";
 		f << "\tend\n";
 		f << "endmodule\n";
@@ -2409,7 +2439,7 @@ struct FSTWriter : public OutputWriter
 
 		fstWriterSetPackType(fstfile, FST_WR_PT_FASTLZ);
 		fstWriterSetRepackOnClose(fstfile, 1);
-	   
+
 	   	worker->top->write_output_header(
 			[this](IdString name) { fstWriterSetScope(fstfile, FST_ST_VCD_MODULE, stringf("%s",log_id(name)).c_str(), nullptr); },
 			[this]() { fstWriterSetUpscope(fstfile); },
@@ -2558,7 +2588,7 @@ struct AIWWriter : public OutputWriter
 				aiwfile << '0';
 			}
 			aiwfile << '\n';
-		} 
+		}
 	}
 
 	std::ofstream aiwfile;
@@ -2949,7 +2979,7 @@ struct Fst2TbPass : public Pass {
 		log("\n");
 		log("    -n <integer>\n");
 		log("        number of clock cycles to simulate (default: 20)\n");
-		log("\n");		
+		log("\n");
 	}
 
 	void execute(std::vector<std::string> args, RTLIL::Design *design) override

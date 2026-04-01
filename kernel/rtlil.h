@@ -2543,6 +2543,7 @@ public:
 	template<typename T> void rewrite_sigspecs2(T &functor);
 
 	std::string to_rtlil_str() const;
+	std::string log_label() const;
 
 #ifdef YOSYS_ENABLE_PYTHON
 	static std::map<unsigned int, RTLIL::Cell*> *get_all_cells(void);

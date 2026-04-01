@@ -1457,6 +1457,7 @@ std::string RTLIL::Design::to_rtlil_str(bool only_selected) const
 	return f.str();
 }
 
+
 std::vector<RTLIL::Module*> RTLIL::Design::selected_modules(RTLIL::SelectPartials partials, RTLIL::SelectBoxes boxes) const
 {
 	bool include_partials = partials == RTLIL::SELECT_ALL;
@@ -4324,6 +4325,15 @@ std::string RTLIL::Cell::to_rtlil_str() const
 	std::ostringstream f;
 	RTLIL_BACKEND::dump_cell(f, "", this);
 	return f.str();
+}
+
+std::string RTLIL::Cell::log_label() const
+{
+	if (attributes.count(ID::src)) {
+		return attributes.at(ID::src).decode_string();
+	} else {
+		return log_id(this);
+	}
 }
 
 #ifdef YOSYS_ENABLE_PYTHON
