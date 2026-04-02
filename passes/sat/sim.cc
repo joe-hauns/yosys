@@ -1477,7 +1477,6 @@ struct SimWorker : SimShared
 			update(true);
 			register_output_step(cycle_width*cycle + cycle_width);
 		}
-    log("finished simulating. checking liveness properties");
 
 		register_output_step(cycle_width*numcycles + 2);
 
